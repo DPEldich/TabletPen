@@ -111,7 +111,7 @@ Ghi chú thường và FREEDRAW dùng nền giấy `#F6F2E9`, lưới hoặc dò
 
 ## Mở, lưu và thoát
 
-TabletPen ưu tiên mở tệp và trang vừa dùng. Khi tệp lớn cần thêm thời gian, cửa sổ hiển thị “Đang mở ghi chú…” và bạn vẫn có thể đóng ứng dụng.
+TabletPen đọc tệp vừa dùng trong khi macOS khởi tạo giao diện. Với trang nhiều nét, ảnh hoặc PDF, ứng dụng chuẩn bị trước phần trang sắp hiển thị trên luồng nền. Khi tệp lớn cần thêm thời gian, cửa sổ hiển thị “Đang mở ghi chú…” và bạn vẫn có thể đóng ứng dụng.
 
 Khi bạn mở thư viện lần đầu, TabletPen đọc thông tin tệp trên luồng nền để lập danh sách. Ứng dụng tạo ảnh thu nhỏ cho các hàng đang hiển thị và giữ lại một số tệp vừa xem trong bộ nhớ. Lần đầu mở một tệp lớn có thể mất thêm thời gian để đọc nét vẽ. Bạn vẫn có thể viết trên trang hiện tại đến khi trang mới hiện ra. Nếu bạn chọn liên tiếp nhiều tệp, ứng dụng mở tệp được chọn cuối cùng.
 
@@ -119,7 +119,7 @@ Khi chuyển tệp, TabletPen tiếp tục lưu tệp cũ trên luồng nền. N
 
 Bấm nút đỏ, **⌘W** hoặc **⌘Q** để đóng TabletPen. Ứng dụng chốt nét tại điểm cuối đã nhận trên trang, tạm ngừng nhận nét mới và lưu trên luồng nền. Nếu không có thay đổi cần lưu, ứng dụng bỏ qua bước ghi tệp. Nếu lưu lâu, cửa sổ hiển thị “Đang lưu ghi chú…”. Khi đang toàn màn hình, TabletPen chờ lưu xong rồi thoát toàn màn hình trước khi đóng cửa sổ.
 
-Từ bản 1.4.4, kể cả khi bạn vừa tự thoát toàn màn hình và không dùng bút, TabletPen chờ thao tác bấm nút kết thúc rồi mới đóng cửa sổ. Ứng dụng dành tối đa khoảng 0,25 giây để AppKit giải phóng cửa sổ trước khi thoát. Trong lúc chờ, giao diện vẫn xử lý sự kiện của macOS.
+Từ bản 1.4.4, kể cả khi bạn vừa tự thoát toàn màn hình và không dùng bút, TabletPen chờ thao tác bấm nút kết thúc rồi mới đóng cửa sổ. Ứng dụng kiểm tra ngay ở lượt xử lý tiếp theo và chỉ chờ thêm nếu AppKit còn giữ cửa sổ, tối đa khoảng 0,25 giây. Trong lúc chờ, giao diện vẫn xử lý sự kiện của macOS.
 
 Nếu ghi tệp thất bại, cửa sổ vẫn mở. Hãy xử lý lỗi được báo rồi đóng lại để thử lưu lần nữa. Nếu macOS không hoàn tất chuyển chế độ trong 10 giây, ứng dụng hủy yêu cầu đóng. Bạn có thể nhấn **⌃⌘F** để thoát toàn màn hình rồi thử lại.
 
@@ -129,13 +129,19 @@ Nếu ghi tệp thất bại, cửa sổ vẫn mở. Hãy xử lý lỗi đượ
 
 Dự án dùng Swift Package Manager và AppKit, không cần thư viện ngoài. Với macOS và Command Line Tools có Swift 5.9 trở lên, chạy `./build.sh` để tạo bản phát hành ký cục bộ trong `dist/`. Chạy `./test.sh` để kiểm tra lưu dữ liệu, thao tác nét và xuất PDF.
 
-Để thử quy trình đóng, chạy `./Scripts/test-close.sh`. Bộ kiểm tra mở cửa sổ AppKit và dùng ghi chú tạm. Lệnh `./Scripts/test-close.sh full-exit-red` chỉ thử vào rồi thoát toàn màn hình và bấm nút đỏ khi không có tín hiệu bút. Bài thử kiểm tra cả dữ liệu trên đĩa và việc giải phóng cửa sổ trước khi thoát. Để xem nhật ký đóng ứng dụng, chạy `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tabletpen.editor" AND category == "Close"'`. Nhật ký này không ghi tên hoặc nội dung ghi chú.
+Để thử quy trình đóng, chạy `./Scripts/test-close.sh`. Bộ kiểm tra mở cửa sổ AppKit và dùng ghi chú tạm. Chạy `./Scripts/test-close.sh opening-close dense-close` để thử đóng khi trang chưa hiện và ngay sau khi viết trên trang có 3.000 nét. Lệnh `./Scripts/test-close.sh full-exit-red` chỉ thử vào rồi thoát toàn màn hình và bấm nút đỏ khi không có tín hiệu bút. Bài thử kiểm tra cả dữ liệu trên đĩa và việc giải phóng cửa sổ trước khi thoát. Để xem nhật ký đóng ứng dụng, chạy `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tabletpen.editor" AND category == "Close"'`. Nhật ký này không ghi tên hoặc nội dung ghi chú.
 
 ## Đo hiệu năng
 
 Chạy `TRIALS=3 ./Scripts/benchmark-library.sh` để đo thời gian mở thư viện, hiện đủ danh sách, chuyển tệp ngay sau khi viết và quay lại tệp vừa xem. Mỗi lượt dùng 250 tệp tạm, trong đó 18 tệp có 3.000 nét mỗi tệp. Chương trình đo cả khoảng thời gian dài nhất giữa hai lần bộ hẹn giờ trên luồng giao diện chạy và kiểm tra nét cuối trên đĩa sau khi đóng.
 
-Chạy `TRIALS=3 ./Scripts/benchmark-lifecycle.sh` để đo thời gian mở và đóng với ghi chú nhỏ, thư viện 13 tệp và ghi chú có 3.000 nét. Mỗi lượt chạy trong tiến trình riêng, dùng dữ liệu tạm. Phép đo mở tính từ lúc khởi tạo AppKit đến khi trang hiện và nhận thao tác. Phép đo đóng tính từ yêu cầu đóng đến thông báo thoát của AppKit. Chương trình kiểm tra lại tệp sau khi đo. Kết quả không bao gồm thời gian macOS khởi tạo tiến trình hay hoạt ảnh trên màn hình.
+Chạy `TRIALS=3 ./Scripts/benchmark-lifecycle.sh` để đo mở và đóng với ghi chú không sửa, ghi chú nhỏ vừa viết, thư viện 13 tệp và trang 3.000 nét. Để đo thêm trang 10.000 nét, chạy `SCENARIOS="clean small library dense large" TRIALS=7 ./Scripts/benchmark-lifecycle.sh`. Có thể truyền thư mục chứa mã nguồn Swift của bản cũ làm đối số đầu tiên để so sánh bằng cùng một phép đo.
+
+Mỗi lượt dùng tiến trình riêng và ghi chú tạm. Cửa sổ thử ưu tiên màn hình 1920 × 1080, tỉ lệ 1×, 60 Hz. Đối chiếu thông tin màn hình thực tế ở cuối dòng. Nhãn `[fallback]` cho biết cửa sổ nằm trên màn hình khác cấu hình đích. Kích thước vật lý 15,6 inch cần được xác nhận riêng.
+
+- `ready` đo từ lúc khởi tạo bộ điều khiển ứng dụng đến khi trang đã nhận tiêu điểm và gửi lệnh hiển thị. Thời gian tạo tiến trình và độ trễ vật lý của màn hình nằm ngoài khoảng đo.
+- `willClose` và `willTerminate` cùng tính từ yêu cầu đóng đến khi AppKit báo sắp đóng cửa sổ và sắp thoát ứng dụng. Các bài đo chạy ở chế độ cửa sổ.
+- `longest close run-loop gap` là khoảng cách dài nhất giữa các lần bộ hẹn giờ trên luồng giao diện chạy trong lúc đóng. Sau khi đo, chương trình đọc lại tệp để kiểm tra số nét và nét cuối.
 
 Chạy `./Scripts/benchmark.sh` để đo trên cửa sổ AppKit 1440 × 900 với trang thử 4.000 nét và tệp PDF do chương trình tự tạo. Các bài đo gồm kéo, xoay và viết lên ảnh thử 4K, 100 lần vẽ qua mép trái FREEDRAW và nhấc bút, viết nhanh với 4 điểm bút mỗi khung hình, 300 lần chạm và nhấc bút xen kẽ dấu chấm với nét ngắn, tẩy, cuộn, thu phóng, khoanh chọn tự do, kéo ghi chú trên PDF, quay lại trang vừa xem và đổi giấy cho 1.000 trang. Phép đo dùng dữ liệu tạm, không mở thư viện ghi chú cá nhân. Mỗi dòng báo trung vị, phân vị 95 và thời gian lớn nhất tính bằng mili giây. Thời gian này gồm xử lý sự kiện, cập nhật cửa sổ và gửi lệnh vẽ cho Core Animation. Các lần cập nhật trang sau khi ngừng viết có thể diễn ra ngoài khoảng lấy mẫu. Độ trễ của bút vật lý và thời gian màn hình hiển thị không nằm trong phép đo.
 

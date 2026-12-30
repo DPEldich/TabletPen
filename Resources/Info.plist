@@ -6,8 +6,8 @@
     <key>CFBundleName</key><string>TabletPen</string>
     <key>CFBundleDisplayName</key><string>TabletPen</string>
     <key>CFBundleIdentifier</key><string>local.tabletpen.editor</string>
-    <key>CFBundleVersion</key><string>11</string>
-    <key>CFBundleShortVersionString</key><string>1.4.5</string>
+    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>1.4.6</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>vi</string>
     <key>CFBundleIconFile</key><string>TabletPen.icns</string>
