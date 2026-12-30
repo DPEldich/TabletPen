@@ -7,6 +7,9 @@ final class Canvas: NSView {
     let renderer = Renderer()
     private let tiles = PageTiles()
     private let deskGradient = NSGradient(colors: [NSColor(rgb: 0x414143), NSColor(rgb: 0x616160), NSColor(rgb: 0x505051)])
+    private static let lightDeskColor = NSColor.white.cgColor
+    private static let darkPaperShadow = NSColor.black.withAlphaComponent(0.25).cgColor
+    private static let lightPaperShadow = NSColor.black.withAlphaComponent(0.12).cgColor
     private(set) var sheet = Sheet()
     private(set) var history = History()
     private(set) var isLocked = false
@@ -518,12 +521,32 @@ final class Canvas: NSView {
         ]
     }
 
-    private func drawDesk(in ctx: CGContext, dirty: CGRect) {
+    private var isDarkAppearance: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    private func drawDesk(in ctx: CGContext, dirty: CGRect, dark: Bool) {
         // Clip each exposed margin separately to avoid shading the full viewport.
-        for rect in margins(outside: paper.insetBy(dx: 1, dy: 1)) where !rect.isEmpty && rect.intersects(dirty) {
+        let exposed = margins(outside: paper.insetBy(dx: 1, dy: 1))
+        if dark {
+            for rect in exposed where !rect.isEmpty && rect.intersects(dirty) {
+                ctx.saveGState()
+                ctx.clip(to: rect)
+                deskGradient?.draw(in: bounds, angle: 90)
+                ctx.restoreGState()
+            }
+        } else {
             ctx.saveGState()
-            ctx.clip(to: rect)
-            deskGradient?.draw(in: bounds, angle: 90)
+            ctx.setFillColor(Self.lightDeskColor)
+            ctx.setShouldAntialias(false) // Avoid hairline seams where fractional margin rects meet.
+            for rect in exposed where !rect.isEmpty && rect.intersects(dirty) {
+                ctx.fill(rect.intersection(dirty))
+            }
             ctx.restoreGState()
         }
     }
@@ -555,14 +578,16 @@ final class Canvas: NSView {
         defer { ctx.restoreGState() }
         ctx.clip(to: dirtyRect)
         let interior = sheet.isFreeDraw || paper.insetBy(dx: 2, dy: 2).contains(dirtyRect)
-        if !interior { drawDesk(in: ctx, dirty: dirtyRect) }
+        let dark = !interior && isDarkAppearance
+        if !interior { drawDesk(in: ctx, dirty: dirtyRect, dark: dark) }
         let range = stack.visible(in: dirtyRect.insetBy(dx: -32, dy: -32), origin: origin, scale: scale)
         for i in range {
             let frame = sheet.isFreeDraw ? bounds : stack.frame(i, origin: origin, scale: scale)
             guard let content = i == active ? sheet : pageAt(i)?.sheet else { continue }
             if !interior {
                 ctx.saveGState()
-                ctx.setShadow(offset: .zero, blur: 15, color: NSColor.black.withAlphaComponent(0.25).cgColor)
+                ctx.setShadow(offset: .zero, blur: dark ? 15 : 12,
+                              color: dark ? Self.darkPaperShadow : Self.lightPaperShadow)
                 ctx.setFillColor(NSColor.white.cgColor)
                 ctx.fill(frame)
                 ctx.restoreGState()
