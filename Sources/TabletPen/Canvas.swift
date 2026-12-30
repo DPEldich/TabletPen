@@ -49,6 +49,7 @@ final class Canvas: NSView {
     private var priorSelection = IndexSet()
     private var moving = false
     private var straight = false
+    var motionReceived: ((TimeInterval) -> Void)?
     var changed: (Mark?) -> Void = { _ in }
     var pageAt: (Int) -> Page? = { _ in nil }
     var historyFor: (UUID) -> History = { _ in History() }
@@ -73,7 +74,7 @@ final class Canvas: NSView {
             guard oldValue != tool else { return }
             displayRecentInk()
             if before != nil || panning || rightDrag != nil || controlErasing { cancelGesture() }
-            else { endTabletSampling() }
+            else { endTabletContact() }
             if tool == .pen || tool == .fine || tool == .fountain { penTool = tool }
             if !tool.selects && !selected.isEmpty { selected = [] }
             toolChanged(tool)
@@ -620,40 +621,16 @@ final class Canvas: NSView {
     override func mouseExited(with event: NSEvent) { controlPoint = nil }
     override func mouseMoved(with event: NSEvent) { _ = handleControlErase(event) }
 
-    // Keep sampling stable across a burst of taps, but finish the ink on
-    // every lift. Only the AppKit sampling preference has an idle timeout.
+    // Track contact locally. Leave AppKit's process-wide coalescing policy
+    // alone, including across rapid lifts, focus changes and window teardown.
     private(set) var closing = false
     private var tabletContact = false
     private var rawStart: TimeInterval?
     private var waitForLift = false
-    private var restoreCoalescing = false
-    private var idleRestore: DispatchWorkItem?
 
-    private func beginTabletSampling() {
-        guard !tabletContact else { return }
-        tabletContact = true
-        idleRestore?.cancel()
-        idleRestore = nil
-        if !restoreCoalescing && NSEvent.isMouseCoalescingEnabled {
-            restoreCoalescing = true
-            NSEvent.isMouseCoalescingEnabled = false
-        }
-    }
-
-    private func endTabletSampling(afterLift: Bool = false) {
+    private func endTabletContact() {
         tabletContact = false
         rawStart = nil
-        guard restoreCoalescing else { return }
-        idleRestore?.cancel()
-        if afterLift {
-            let restore = DispatchWorkItem { [weak self] in self?.endTabletSampling() }
-            idleRestore = restore
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: restore)
-        } else {
-            idleRestore = nil
-            NSEvent.isMouseCoalescingEnabled = true
-            restoreCoalescing = false
-        }
     }
 
     override func tabletPoint(with event: NSEvent) {
@@ -667,6 +644,7 @@ final class Canvas: NSView {
         }
         if handleControlErase(event) { return }
         guard event.type == .tabletPoint else { return }
+        motionReceived?(event.timestamp)
         let pressed = event.buttonMask.contains(.penTip)
         if !pressed && event.pressure == 0 {
             waitForLift = false
@@ -685,7 +663,7 @@ final class Canvas: NSView {
             if tabletContact { rawStart = event.timestamp }
             return
         }
-        beginTabletSampling()
+        tabletContact = true
         if p != lastPoint { updateGesture(to: p, shift: event.modifierFlags.contains(.shift)) }
     }
 
@@ -694,7 +672,7 @@ final class Canvas: NSView {
             controlPoint = nil
             waitForLift = false
             // The T605 in Raw mode sends proximity-out on every high
-            // lift. Seal now, keeping the same short sampling grace as up.
+            // lift. Seal at the last actual contact.
             if tabletContact { finishGesture(at: lastPoint) }
         }
         super.tabletProximity(with: event)
@@ -715,7 +693,7 @@ final class Canvas: NSView {
         retireInk = nil
         zoomFinish?.cancel()
         zoomFinish = nil
-        endTabletSampling()
+        endTabletContact()
         panning = false
         space = false
         controlPoint = nil
@@ -731,7 +709,7 @@ final class Canvas: NSView {
 
     func finishPenContact() {
         if live != nil, tool != .shape { finishGesture(at: lastPoint) }
-        endTabletSampling()
+        endTabletContact()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -1133,7 +1111,7 @@ final class Canvas: NSView {
         inkPreview?.remove()
         inkPreview = nil
         if tabletContact { waitForLift = true }
-        endTabletSampling()
+        endTabletContact()
         controlPoint = nil
         controlErasing = false
         if let preview = selectionPreview {
@@ -1342,7 +1320,7 @@ final class Canvas: NSView {
         // Some drivers can send a new contact before a separate lift event.
         // Seal the preceding stroke at its last sample without joining them.
         if live != nil && tool != .shape { finishGesture(at: lastPoint) }
-        if !tablet { endTabletSampling() }
+        if !tablet { endTabletContact() }
         finishZoom()
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         let p = point(event)
@@ -1391,7 +1369,7 @@ final class Canvas: NSView {
         case .shape:
             break
         case .marker, .pen, .fine, .fountain:
-            if tablet { beginTabletSampling() }
+            if tablet { tabletContact = true }
             straight = tool == .marker && option
             live = Mark(at: q, width: width, color: color, highlight: tool == .marker, nib: tool.nib)
             if let live {
@@ -1548,10 +1526,11 @@ final class Canvas: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard !closing else { return }
+        motionReceived?(event.timestamp)
         if handleControlErase(event) { return }
         guard rightDrag == nil else { return }
         if event.subtype == .tabletPoint, live != nil, tool != .shape {
-            beginTabletSampling()
+            tabletContact = true
             // A driver may send a final drag at the first hover position.
             // A later mouseUp or proximity-out will seal the last real point.
             if event.pressure == 0 && !event.buttonMask.contains(.penTip) { return }
@@ -1605,7 +1584,7 @@ final class Canvas: NSView {
     }
 
     private func finishGesture(at p: CGPoint) {
-        defer { if tabletContact { endTabletSampling(afterLift: true) } }
+        defer { if tabletContact { endTabletContact() } }
         guard let old = before else { return }
         if !tracing.isEmpty {
             let path = region

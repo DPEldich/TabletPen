@@ -10,14 +10,14 @@ var leftFullScreen = false
 var closeCount = 0
 var closed: Bool { closeCount > 0 }
 weak var closingWindow: NSWindow?
-let noPen = scenario == "clean-red" || scenario == "full-exit-red"
+let noPen = scenario == "dense-idle" || scenario == "clean-red" || scenario == "full-exit-red"
 var expected: Sheet?
 var retried = false
 var savedCounts: [UUID: Int] = [:]
 let fullScreen = scenario.hasPrefix("full")
 let denseStrokes = 3000
 var restored = Notebook(Page(title: "Last file"))
-if scenario == "dense-close" || scenario == "opening-close" {
+if scenario == "dense-close" || scenario == "dense-idle" || scenario == "opening-close" {
     let library = try Library(directory: directory)
     for j in 0..<denseStrokes {
         let x = CGFloat(j % 50 * 16 + 10), y = CGFloat(j / 50 * 16 + 20)
@@ -69,6 +69,7 @@ func drawWithoutLift() {
         let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                             mouseCursorPosition: pos, mouseButton: .left)!
         event.flags = [] // Ignore modifier keys held during the synthetic contact.
+        event.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         event.type = .tabletPointer
         event.setIntegerValueField(.tabletEventPointButtons, value: 1)
         event.setDoubleValueField(.tabletEventPointPressure, value: 0.4)
@@ -316,6 +317,7 @@ _ = center.addObserver(forName: NSApplication.willTerminateNotification, object:
     guard !fullScreen || leftFullScreen else { fail("Quit before exiting full screen") }
     guard scenario != "retry" || retried else { fail("Failed save did not cancel close") }
     guard closeCount == 1, editor.window == nil else { fail("Quit before dropping main window") }
+    guard editor.browser == nil, editor.fileBrowser == nil else { fail("Popover retained at termination") }
     if closingWindow?.isVisible == true { fail("Window still visible at termination") }
     // AppKit's nested loop can retain a window for a system-initiated quit.
     if scenario != "quit" && scenario != "full-quit" && closingWindow != nil {
@@ -333,6 +335,17 @@ if scenario == "opening-close" {
     _ = center.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: app, queue: nil) { _ in
         guard editor.window != nil, editor.books.isEmpty else { fail("Missed launch window") }
         editor.requestClose()
+    }
+} else if scenario == "dense-idle" {
+    whenEditable {
+        drawWithoutLift()
+        editor.canvas.finishPenContact()
+        expected = editor.canvas.sheet
+        guard expected?.items.count == denseStrokes + 1 else { fail("Missing last stroke before idle") }
+        later(1.0) {
+            assertSaved()
+            closeEditor()
+        }
     }
 } else if scenario == "dense-close" {
     whenEditable(closeEditor)

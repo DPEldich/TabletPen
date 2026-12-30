@@ -141,6 +141,18 @@ Chạy `./Scripts/test-storage.sh` để kiểm tra chuyển đổi, đọc lạ
 
 Để thử quy trình đóng, chạy `./Scripts/test-close.sh`. Bộ kiểm tra mở cửa sổ AppKit và dùng ghi chú tạm. Chạy `./Scripts/test-close.sh opening-close dense-close` để thử đóng khi trang chưa hiện và ngay sau khi viết trên trang có 3.000 nét. Lệnh `./Scripts/test-close.sh full-exit-red` chỉ thử vào rồi thoát toàn màn hình và bấm nút đỏ khi không có tín hiệu bút. Bài thử kiểm tra cả dữ liệu trên đĩa và việc giải phóng cửa sổ trước khi thoát. Để xem nhật ký đóng ứng dụng, chạy `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tabletpen.editor" AND category == "Close"'`. Nhật ký này không ghi tên hoặc nội dung ghi chú.
 
+## Kiểm tra khi bút trễ hoặc máy đứng lúc đóng
+
+TabletPen 1.6.1 ghi số MiB đang dùng và mức đỉnh của riêng tiến trình khi mở, mỗi phút, khi macOS báo thay đổi áp lực bộ nhớ, lúc yêu cầu đóng và sau khi đóng cửa sổ. Nhật ký còn tổng hợp số sự kiện kéo hoặc điểm bút, số lần trễ hơn khoảng 33 ms và độ trễ lớn nhất từ dấu thời gian sự kiện đến khi vùng viết nhận nó. Phép đo này chưa bao gồm thời gian màn hình hiển thị nét. Ứng dụng không ghi tọa độ, tên hoặc nội dung sổ vào các mục chẩn đoán này.
+
+Xem các lần đo và trình tự đóng trong một giờ vừa qua bằng lệnh sau.
+
+```sh
+/usr/bin/log show --last 1h --style compact --predicate 'process == "TabletPen" AND subsystem == "local.tabletpen.editor" AND (category == "Memory" OR category == "Close")'
+```
+
+Chạy `./Scripts/benchmark-soak.sh` để mô phỏng viết 6 phút với 360 nét mỗi phút, tự lưu vào thư mục tạm, đo RAM rồi đọc lại và so sánh toàn bộ trang. Có thể truyền số phút làm đối số đầu tiên. Bài này không mở cửa sổ hay gửi sự kiện ra hệ thống. Chạy `./Scripts/test-close.sh dense-idle` để thử riêng việc đóng cửa sổ sau khi đã nhấc bút và tự lưu trên trang 3.001 nét. Hai bài thử không thay thế việc kiểm tra bút thật qua WindowServer.
+
 ## Đo hiệu năng
 
 Từ bản 1.6.0, TabletPen giới hạn số nét xem trước chờ chuyển sang ảnh trang và cập nhật đồng thời các vùng ảnh độc lập khi nhấc bút sau một nét dài. Mỗi lần nhấc bút vẫn tạo một bước hoàn tác. Khi kéo từ 512 đối tượng trở lên, ảnh xem trước tạm thời có cạnh dài tối đa 1080 px. Khi thả, ứng dụng vẽ lại từ dữ liệu gốc ở độ phân giải của trang.
@@ -163,6 +175,12 @@ Chạy `./Scripts/benchmark.sh` để đo trên cửa sổ AppKit 1440 × 900 v�
 
 ## Bảng vẽ CLUBLU T605
 
-TabletPen 1.4.5 dùng lại vùng theo dõi con trỏ khi đổi kích thước cửa sổ. Với chế độ Raw, ứng dụng chốt nét ngay khi nhấc bút và giữ chế độ lấy mẫu trong 180 ms giữa các nét liên tiếp. Khi đóng hoặc mất tiêu điểm, ứng dụng khôi phục chế độ lấy mẫu của AppKit ngay. Các gói kéo cuối không có lực lẫn tín hiệu chạm sẽ không nối thêm đuôi nét.
+Chỉ chạy **một** bản ClubluDriver. TabletPen 1.6.1 cảnh báo khi thấy nhiều bản cùng chạy. Ứng dụng giữ nguyên chế độ gộp sự kiện di chuyển của AppKit trong suốt phiên viết và vẫn chốt từng nét khi nhấc bút.
+
+Bản thử `dist/Clublu-2.1.2/ClubluDriver.app` dùng sự kiện chuột thông thường khi TabletPen ở phía trước. Driver vẫn dùng lực bút để xác định lúc chạm và nhấc, rồi gửi vị trí chạm cuối khi nhấc. Với ứng dụng khác, driver gửi lại sự kiện bảng vẽ có lực và độ nghiêng. Nếu chuyển ứng dụng khi đang viết, chế độ mới áp dụng sau khi nhấc bút.
+
+Thoát các bản driver cũ trước khi mở bản thử. macOS có thể yêu cầu cấp lại **Giám sát đầu vào** và **Trợ năng** cho bản mới. Muốn quay lại, thoát bản thử rồi mở một bản cũ. Các bản 2.1.1 trở về trước không kiểm tra khóa của bản mới nên vẫn có thể chạy trùng nếu mở sau.
+
+Để tạo lại bản thử, chạy `./Scripts/build-clublu.sh` với đường dẫn đến thư mục mã nguồn ClubluDriver 2.1.1 nếu cần. Lệnh áp dụng bản vá trên bản sao tạm, chạy kiểm thử và tạo ứng dụng trong `dist/Clublu-2.1.2`. Mã nguồn gốc và ứng dụng trong Applications được giữ nguyên.
 
 Chạy `./Scripts/test-clublu.sh` để thử với mã nguồn ClubluDriver 2.1.1 có sẵn trên máy. Có thể truyền đường dẫn đến thư mục mã nguồn driver làm tham số đầu tiên. Bài thử chuyển các gói T605 mô phỏng qua bộ giải mã, bộ lọc lực, phần tạo sự kiện và vùng viết. Bản thử không mở thiết bị USB và chuyển sự kiện thẳng vào vùng viết thử. Nó kiểm tra cả việc mất gói, nhả phím, kết nối lại và dừng luồng đọc. Cần thử bút thật để đánh giá độ trễ từ tay đến màn hình.

@@ -1,0 +1,182 @@
+--- a/Sources/AppUI.swift
++++ b/Sources/AppUI.swift
+@@ -548,6 +548,7 @@
+         let appURL = Bundle.main.bundleURL
+         let config = NSWorkspace.OpenConfiguration()
+         config.createsNewApplicationInstance = true
++        config.arguments = ["--relaunch"]
+         NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, _ in
+             DispatchQueue.main.async {
+                 NSApplication.shared.terminate(nil)
+--- a/Sources/main.swift
++++ b/Sources/main.swift
+@@ -21,6 +21,35 @@
+ 
+     func applicationDidFinishLaunching(_ notification: Notification) {
+         NSApp.setActivationPolicy(.accessory)
++        acquireDriver(attempts: CommandLine.arguments.contains("--relaunch") ? 40 : 0)
++    }
++
++    private var lease: DriverLease?
++
++    private func acquireDriver(attempts: Int) {
++        // Older builds have no lease. Refuse to start beside an existing one.
++        let launched = NSRunningApplication.current.launchDate ?? .distantFuture
++        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "com.clublu.tablet-driver")
++            .first { $0.processIdentifier != getpid() && !$0.isTerminated &&
++                ($0.launchDate ?? .distantPast) <= launched }
++        guard existing == nil, let lease = DriverLease() else {
++            if attempts > 0 {
++                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
++                    self?.acquireDriver(attempts: attempts - 1)
++                }
++                return
++            }
++            let alert = NSAlert()
++            alert.messageText = "Không thể mở thêm ClubluDriver"
++            alert.informativeText = "Hãy thoát bản ClubluDriver đang chạy trước khi mở bản này."
++            alert.runModal()
++            NSApp.terminate(nil)
++            return
++        }
++        self.lease = lease
++        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(frontChanged),
++            name: NSWorkspace.didActivateApplicationNotification, object: nil)
++        frontChanged()
+         uiState.onDebugToggle = { [weak self] expanded in
+             self?.controller.isDebugExpanded = expanded
+         }
+@@ -35,8 +64,13 @@
+         }
+     }
+ 
++    @objc private func frontChanged() {
++        controller.tabletPenActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "local.tabletpen.editor"
++    }
++
+     private var stopping = false
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
++        guard lease != nil else { return .terminateNow }
+         guard !stopping else { return .terminateLater }
+         stopping = true
+         let finish = { [weak self] in
+--- a/Sources/EventInjector.swift
++++ b/Sources/EventInjector.swift
+@@ -1,6 +1,23 @@
+ import Foundation
+ import CoreGraphics
++import Darwin
+ 
++// One lock per login user across separate copies and simultaneous launches.
++// Keep the inode in place. The kernel releases the lock even after a crash.
++final class DriverLease {
++    private let fd: Int32
++
++    init?(directory: URL = FileManager.default.temporaryDirectory) {
++        let path = directory.appendingPathComponent("com.clublu.tablet-driver.lock").path
++        let handle = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
++        guard handle >= 0 else { return nil }
++        guard flock(handle, LOCK_EX | LOCK_NB) == 0 else { close(handle); return nil }
++        fd = handle
++    }
++
++    deinit { close(fd) }
++}
++
+ /// High-precision, zero-suppression CoreGraphics event injector for native macOS tablet apps
+ /// (Notes, Freeform, GoodNotes, OneNote, Photoshop, Clip Studio Paint, Krita, Affinity, Blender).
+ public final class EventInjector {
+@@ -45,7 +62,10 @@
+         lastPostedLocation = nil
+     }
+ 
++    var mouseOnly = false
++
+     public func postProximity(location: CGPoint, entering: Bool) {
++        guard !mouseOnly else { return }
+         guard let event = CGEvent(source: source) else { return }
+         event.type = .tabletProximity
+         event.timestamp = nowTimestamp()
+@@ -78,11 +98,10 @@
+         clickCount: Int64 = 1,
+         buttonMask: Int64 = 0
+     ) {
+-        // Keep every change in pressure, tilt or coordinates. Suppress only
+-        // identical consecutive drag packets, never a down or a lift.
++        // Pressure-only changes matter only in tablet mode. Always send lifts.
+         if type == .leftMouseDragged, let previous = lastDrag,
+-           previous.location == location, previous.pressure == pressure,
+-           previous.tilt == tilt, previous.x == rawX, previous.y == rawY { return }
++           previous.location == location, mouseOnly || (previous.pressure == pressure &&
++           previous.tilt == tilt && previous.x == rawX && previous.y == rawY) { return }
+         guard let event = CGEvent(
+             mouseEventSource: source,
+             mouseType: type,
+@@ -104,6 +123,13 @@
+         }
+         lastPostedLocation = location
+ 
++        if mouseOnly {
++            event.setIntegerValueField(.mouseEventClickState, value: clickCount)
++            event.setDoubleValueField(.mouseEventDeltaX, value: dx)
++            event.setDoubleValueField(.mouseEventDeltaY, value: dy)
++            deliver(event)
++            return
++        }
+         if type == .leftMouseDown { penNumber = nextNumber() }
+         event.setIntegerValueField(.mouseEventNumber, value: type == .mouseMoved ? 0 : penNumber)
+         event.setIntegerValueField(.mouseEventClickState, value: clickCount)
+--- a/Sources/HIDTabletController.swift
++++ b/Sources/HIDTabletController.swift
+@@ -144,6 +144,11 @@
+         var panelVisible: Bool
+         var debugExpanded: Bool
+         var calibratingHover: Bool
++        var tabletPenActive = false
++    }
++
++    var tabletPenActive = false {
++        didSet { if oldValue != tabletPenActive { syncSettingsToWorker() } }
+     }
+ 
+     private let configLock = NSLock()
+@@ -476,7 +481,8 @@
+             doubleClickInterval: dblClick,
+             panelVisible: isPanelVisible,
+             debugExpanded: isDebugExpanded,
+-            calibratingHover: isCalibratingHover
++            calibratingHover: isCalibratingHover,
++            tabletPenActive: tabletPenActive
+         )
+         configLock.unlock()
+         if disabling || releasingKeys {
+@@ -981,6 +987,15 @@
+             activeAreaScale: config.activeAreaScale
+         )
+ 
++        // TabletPen uses fixed-width ink. Send ordinary mouse events there.
++        // Keep a down/drag/up sequence in one mode even if focus changes.
++        if !isTipDown && injector.mouseOnly != config.tabletPenActive {
++            if isInProximity { injector.postProximity(location: lastLocation, entering: false) }
++            injector.mouseOnly = config.tabletPenActive
++            injector.resetDelta()
++            lastHoverSentLocation = nil
++            if isInProximity { injector.postProximity(location: location, entering: true) }
++        }
+         if !isInProximity {
+             isInProximity = true
+             setWatchdog(active: true)
+--- a/build.sh
++++ b/build.sh
+@@ -58,9 +58,9 @@
+     <key>CFBundlePackageType</key>
+     <string>APPL</string>
+     <key>CFBundleShortVersionString</key>
+-    <string>2.1.1</string>
++    <string>2.1.2</string>
+     <key>CFBundleVersion</key>
+-    <string>4</string>
++    <string>5</string>
+     <key>LSMinimumSystemVersion</key>
+     <string>14.0</string>
+     <key>LSUIElement</key>

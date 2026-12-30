@@ -17,7 +17,11 @@ let driver = HIDTabletController(injector: EventInjector { cg in
     guard let event = NSEvent(cgEvent: cg) else { fatalError("Invalid CGEvent") }
     switch cg.type {
     case .leftMouseDown:
+        #if TABLETPEN_COMPAT
+        if event.subtype == .tabletPoint { precondition(event.pressure > 0) }
+        #else
         precondition(event.subtype == .tabletPoint && event.pressure > 0)
+        #endif
         canvas.mouseDown(with: event)
     case .leftMouseDragged: canvas.mouseDragged(with: event)
     case .leftMouseUp: canvas.mouseUp(with: event)
@@ -69,7 +73,7 @@ verify(up.location == last.location && up.getIntegerValueField(.mouseEventNumber
 guard case .ink(let ink) = canvas.sheet.items.last else { fatalError("Missing T605 ink") }
 verify(ink.points.count == 2 && canvas.sheet.items.count == 1, "One stroke without duplicate points or hover tail")
 sample(65535, 65535)
-verify(count(.tabletProximity) == 2 && !NSEvent.isMouseCoalescingEnabled, "Raw proximity exit keeps sampling stable during a burst")
+verify(count(.tabletProximity) == 2 && NSEvent.isMouseCoalescingEnabled, "Raw proximity exit keeps sampling stable during a burst")
 events.removeAll()
 for i in 0..<300 {
     sample(1750 + i, 1150)
@@ -94,6 +98,48 @@ sample(2100, 1100, side: 4, space: true)
 driver.replayDisconnect()
 driver.replayDisconnect()
 verify(count(.leftMouseUp) == 1 && count(.rightMouseUp) == 1 && count(.keyUp) == 1 && count(.tabletProximity) == 2, "Disconnect releases tip, side button, Space and proximity exactly once")
+#if TABLETPEN_COMPAT
+let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: false)
+var lease = DriverLease(directory: lockDir)
+verify(lease != nil && DriverLease(directory: lockDir) == nil, "Second driver cannot take the input lock")
+lease = nil
+verify(DriverLease(directory: lockDir) != nil, "Driver restart can reacquire the lock")
+try FileManager.default.removeItem(at: lockDir)
+
+events.removeAll()
+driver.tabletPenActive = true
+let initialCount = canvas.sheet.items.count
+for i in 0..<300 {
+    sample(1750 + i, 1150)
+    sample(1800 + i, 1140)
+    sample(1800 + i, 1100, tilt: 16)
+    sample(65535, 65535)
+}
+verify(events.count == 900 && count(.leftMouseDown) == 300 && count(.leftMouseUp) == 300 &&
+       count(.leftMouseDragged) == 300 && events.allSatisfy { NSEvent(cgEvent: $0)?.subtype != .tabletPoint } &&
+       canvas.sheet.items.count == initialCount + 300,
+       "TabletPen receives 300 ordinary mouse strokes without proximity or stationary tilt events")
+events.removeAll()
+sample(1800, 1150)
+driver.tabletPenActive = false
+sample(1900, 1150)
+sample(1950, 1500)
+verify(events.map(\.type) == [.leftMouseDown, .leftMouseDragged, .leftMouseUp],
+       "A focus switch keeps the active stroke in one mode")
+events.removeAll()
+sample(2000, 1150)
+sample(2100, 1150)
+driver.tabletPenActive = true
+sample(2150, 1500)
+sample(2200, 1500)
+driver.replayDisconnect()
+verify(count(.tabletProximity) == 2 && events[0].type == .tabletProximity &&
+       events[1].getIntegerValueField(.mouseEventSubtype) == Int64(CGEventMouseSubtype.tabletPoint.rawValue) &&
+       events[3].type == .leftMouseUp && events[4].type == .tabletProximity,
+       "Switching back restores tablet events and balances proximity")
+driver.tabletPenActive = false
+#endif
 events.removeAll()
 sample(2000, 1150)
 sample(2030, 1100)

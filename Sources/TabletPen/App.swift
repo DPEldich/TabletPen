@@ -129,7 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         }
     }
 
+    private let diagnostics = SessionDiagnostics()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        diagnostics.start()
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = CGSize(width: min(1500, screen.width * 0.91), height: min(940, screen.height * 0.9))
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
@@ -155,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             return self.current
         }
         canvas.pageFocused = { [weak self] i in self?.trackPage(i) }
+        canvas.motionReceived = { [weak self] time in self?.diagnostics.receivedMotion(at: time) }
         canvas.changed = { [weak self] stroke in self?.edited(stroke) }
         canvas.zoomed = { [weak self] in self?.updateZoom() }
         canvas.dismissPalette = { [weak self] in
@@ -219,6 +223,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             NSApp.activate(ignoringOtherApps: true)
         }
         reportUnreadable(opening.unreadable)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(driverLaunched(_:)),
+            name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        checkDriverCount()
+    }
+
+    private let driverID = "com.clublu.tablet-driver"
+
+    @objc private func driverLaunched(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == driverID else { return }
+        // A driver restart can briefly overlap the old process.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.checkDriverCount() }
+    }
+
+    private func checkDriverCount() {
+        guard !isClosing else { return }
+        let count = NSRunningApplication.runningApplications(withBundleIdentifier: driverID)
+            .filter { !$0.isTerminated }.count
+        guard count > 1 else { return }
+        closeLog.warning("Concurrent ClubluDriver processes: \(count)")
+        desk.showNotice("Đang chạy \(count) bản ClubluDriver. Hãy thoát các bản thừa để tránh nhận trùng tín hiệu bút.", duration: 10)
     }
 
     private func reportUnreadable(_ files: [String]) {
@@ -289,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         thumbnailQueue.cancelAllOperations()
         catalogAction = nil
         closePhase = .saving
+        diagnostics.record("close-request")
         closeLog.notice("Close requested. Full screen: \(self.window.styleMask.contains(.fullScreen))")
         if !books.isEmpty { canvas.prepareForClose() }
         saveTimer?.invalidate()
@@ -343,6 +370,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // before WindowServer has to clean up the process connection.
         let isReleased = { [weak window] in window == nil }
         autoreleasepool {
+            // The file browser can retain its private AppKit window even
+            // after dismissal. Drop cached popovers before app termination.
+            for case let popover? in [browser, fileBrowser, palette] where popover.isShown {
+                popover.animates = false
+                popover.close()
+            }
+            browser = nil
+            fileBrowser = nil
+            palette = nil
             window.animationBehavior = .none
             window.acceptsMouseMovedEvents = false
             window.close()
@@ -357,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 return
             }
             self.closePhase = .ready
+            self.diagnostics.record("window-closed")
             self.closeLog.notice("Window closed. Released before termination: \(isReleased())")
             if self.pendingTermination { NSApp.reply(toApplicationShouldTerminate: true) }
             else { NSApp.terminate(nil) }

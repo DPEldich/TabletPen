@@ -453,7 +453,7 @@ final class Desk: NSView {
         photoTools.appearance = appearance
     }
 
-    private func showNotice(_ text: String) {
+    func showNotice(_ text: String, duration: TimeInterval = 1.25) {
         notice?.removeFromSuperview()
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -467,7 +467,7 @@ final class Desk: NSView {
         pill.addSubview(label)
         addSubview(pill)
         notice = pill
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self, weak pill] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak pill] in
             guard let self, let pill, self.notice === pill else { return }
             pill.removeFromSuperview()
             self.notice = nil
