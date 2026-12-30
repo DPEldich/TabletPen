@@ -329,8 +329,21 @@ final class PageTiles {
     }
 
     func append(_ stroke: Mark, page: Int, renderer: Renderer) {
+        let longStroke = stroke.points.count >= 128
+        var targets = [Tile]()
         visit(current, page, in: stroke.bounds) { id in
-            cache.object(forKey: id)?.append(stroke, renderer: renderer)
+            guard let tile = cache.object(forKey: id) else { return }
+            if longStroke { targets.append(tile) }
+            else { tile.append(stroke, renderer: renderer) }
+        }
+        // A long gesture can touch an entire screen. Each cached tile owns
+        // its bitmap. Complete the writes before the next input or paint.
+        if targets.count > 1 {
+            DispatchQueue.concurrentPerform(iterations: targets.count) { [targets] i in
+                targets[i].append(stroke, renderer: renderer)
+            }
+        } else {
+            targets.first?.append(stroke, renderer: renderer)
         }
         if let previous {
             visit(previous, page, in: stroke.bounds) { id in

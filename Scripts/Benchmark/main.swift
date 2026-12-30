@@ -131,6 +131,28 @@ measure("Ctrl erase",200) { i in
 canvas.finishControlErase()
 print("Removed",4000-canvas.sheet.items.count)
 precondition(canvas.sheet.items.count <= 3800)
+
+// A single fast sweep can cut many disjoint ranges in the array. Alternate
+// hit/miss entries to include the cost of shifting unaffected handwriting.
+do {
+    var source = Sheet()
+    for i in 0..<4000 {
+        let y = CGFloat(30 + i % 1000)
+        let x: CGFloat = i.isMultiple(of: 2) ? 120 : 580
+        var mark = Mark(at: CGPoint(x: x, y: y), width: 2, color: i, highlight: false)
+        mark.append(CGPoint(x: x + 80, y: y))
+        source.items.append(.ink(mark))
+    }
+    for whole in [true, false] {
+        var sheet = source
+        measure(whole ? "Dense whole sweep" : "Dense partial sweep", 12, prepare: { _ in sheet = source }) { _ in
+            sheet.erase(from: CGPoint(x: 160, y: 10), to: CGPoint(x: 160, y: 1060), radius: 5, whole: whole)
+        }
+        let stride = whole ? 1 : 3
+        precondition(sheet.items.count == 2000 * stride)
+        for i in 0..<2000 { precondition(sheet.items[(i + 1) * stride - 1] == source.items[2 * i + 1]) }
+    }
+}
 reset(.pen)
 measure("Scroll",100) { _ in canvas.scroll(by:CGPoint(x:0,y:-8)) }
 measure("Pinch",60) { i in canvas.zoom(i < 30 ? 1.014 : 1/1.014) }

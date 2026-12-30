@@ -143,6 +143,12 @@ Chạy `./Scripts/test-storage.sh` để kiểm tra chuyển đổi, đọc lạ
 
 ## Đo hiệu năng
 
+Từ bản 1.6.0, TabletPen giới hạn số nét xem trước chờ chuyển sang ảnh trang và cập nhật đồng thời các vùng ảnh độc lập khi nhấc bút sau một nét dài. Mỗi lần nhấc bút vẫn tạo một bước hoàn tác. Khi kéo từ 512 đối tượng trở lên, ảnh xem trước tạm thời có cạnh dài tối đa 1080 px. Khi thả, ứng dụng vẽ lại từ dữ liệu gốc ở độ phân giải của trang.
+
+Chạy `TRIALS=3 ./Scripts/benchmark-ink.sh` để thử nhịp viết trên màn hình mục tiêu 15,6 inch, 1920 × 1080, 1×, 60 Hz. Mỗi lượt dùng một cửa sổ AppKit với trang 10.000 nét. Bộ thử gửi sự kiện chuột mô phỏng trực tiếp vào vùng viết, kiểm tra 61 nét mới, tọa độ từng điểm và việc dọn lớp xem trước sau khi ngừng viết. Mỗi lượt có 216 nhịp, gồm 20 nhịp cuối chờ cập nhật sau khi nhấc bút. Có thể truyền thư mục chứa mã nguồn Swift bản cũ làm đối số đầu tiên.
+
+Số lần `work` vượt 16,67 ms cho biết khi nào xử lý sự kiện và gửi lệnh hiển thị mất hơn một chu kỳ ở 60 Hz. Chỉ số `gap` đo khoảng cách giữa hai lần bộ hẹn giờ được gọi, gồm cả thời gian luồng chính bận giữa hai lần đó. Khoảng cách trên 25 ms được báo riêng. Hai chỉ số này chưa đo thời điểm điểm ảnh sáng lên hoặc độ trễ của bút thật. Nhãn `[target]` xác nhận độ phân giải, tỉ lệ và tần số do macOS báo, kích thước vật lý cần xác minh riêng.
+
 Chạy `TRIALS=3 ./Scripts/benchmark-library.sh` để đo thời gian mở thư viện, hiện đủ danh sách, chuyển tệp ngay sau khi viết và quay lại tệp vừa xem. Mỗi lượt dùng 250 tệp tạm, trong đó 18 tệp có 3.000 nét mỗi tệp. Chương trình đo cả khoảng thời gian dài nhất giữa hai lần bộ hẹn giờ trên luồng giao diện chạy và kiểm tra nét cuối trên đĩa sau khi đóng.
 
 Chạy `TRIALS=3 ./Scripts/benchmark-lifecycle.sh` để đo mở và đóng với ghi chú không sửa, ghi chú nhỏ vừa viết, thư viện 13 tệp và trang 3.000 nét. Để đo thêm trang 10.000 nét, chạy `SCENARIOS="clean small library dense large" TRIALS=7 ./Scripts/benchmark-lifecycle.sh`. Có thể truyền thư mục chứa mã nguồn Swift của bản cũ làm đối số đầu tiên để so sánh bằng cùng một phép đo.

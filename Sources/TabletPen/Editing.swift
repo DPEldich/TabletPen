@@ -111,9 +111,10 @@ private struct LassoIndex {
 
 extension Sheet {
     func bounds(of ids: IndexSet) -> CGRect {
+        let source = items
         var rect = CGRect.null
         for range in ids.rangeView {
-            for i in range { rect = rect.union(items[i].bounds) }
+            for i in range { rect = rect.union(source[i].bounds) }
         }
         return rect
     }
@@ -169,14 +170,18 @@ extension Sheet {
     mutating func transform(_ ids: IndexSet, from source: Sheet, delta: CGPoint, resize: Bool) {
         let frame = source.bounds(of: ids)
         guard !frame.isEmpty else { return }
+        let sourceItems = source.items
         let target = selectionTarget(frame, delta: delta, resize: resize)
         let movement = target.origin - frame.origin
         let scale = target.width / frame.width
-        for range in ids.rangeView {
-            for i in range {
-                items[i] = source.items[i].transformed(origin: frame.origin, scale: scale, delta: movement)
+        func apply(_ destination: inout [Item]) {
+            for range in ids.rangeView {
+                for i in range {
+                    destination[i] = sourceItems[i].transformed(origin: frame.origin, scale: scale, delta: movement)
+                }
             }
         }
+        apply(&items)
     }
 
     // Use the whole segment between events so fast motion cannot skip thin
@@ -209,19 +214,42 @@ extension Sheet {
     @discardableResult
     mutating func erase(from start: CGPoint, to end: CGPoint, radius: CGFloat, whole: Bool = true) -> CGRect {
         var changed = CGRect.null
+        var edits: [(index: Int, parts: [Mark])] = []
+        var delta = 0
         let area = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
                           width: abs(end.x-start.x), height: abs(end.y-start.y)).insetBy(dx: -radius, dy: -radius)
-        for i in items.indices.reversed() {
-            guard case .ink(let mark) = items[i], mark.bounds.intersects(area) else { continue }
-            // Round caps extend into the gap. A flat highlighter already ends
-            // at the cut, so its stroke width must not enlarge the eraser.
-            let overhang = (!whole && mark.nib == .flat && mark.points.count > 1) ? 0 : mark.width / 2
-            let sweep = Sweep(start, end, radius: radius + overhang)
-            if let parts = mark.cutting(sweep, whole: whole) {
-                changed = changed.union(mark.bounds)
-                items.replaceSubrange(i...i, with: parts.map(Item.ink))
+        do {
+            let source = items
+            for i in source.indices.reversed() {
+                guard case .ink(let mark) = source[i], mark.bounds.intersects(area) else { continue }
+                // Round caps extend into the gap. A flat highlighter already ends
+                // at the cut, so its stroke width must not enlarge the eraser.
+                let overhang = (!whole && mark.nib == .flat && mark.points.count > 1) ? 0 : mark.width / 2
+                let sweep = Sweep(start, end, radius: radius + overhang)
+                if let parts = mark.cutting(sweep, whole: whole) {
+                    changed = changed.union(mark.bounds)
+                    edits.append((i, parts))
+                    delta += parts.count - 1
+                }
             }
         }
+        guard !edits.isEmpty else { return .null }
+        if edits.count == 1 {
+            let edit = edits[0]
+            items.replaceSubrange(edit.index...edit.index, with: edit.parts.map(Item.ink))
+            return changed
+        }
+        let source = items
+        var rebuilt: [Item] = []
+        rebuilt.reserveCapacity(source.count + delta)
+        var cursor = 0
+        for edit in edits.reversed() {
+            if cursor < edit.index { rebuilt.append(contentsOf: source[cursor..<edit.index]) }
+            for part in edit.parts { rebuilt.append(.ink(part)) }
+            cursor = edit.index + 1
+        }
+        if cursor < source.count { rebuilt.append(contentsOf: source[cursor..<source.count]) }
+        items = rebuilt
         return changed
     }
 }

@@ -18,6 +18,7 @@ final class Canvas: NSView {
     private(set) var selected = IndexSet() {
         didSet {
             if oldValue != selected { cropping = false }
+            if selected.count < 32 { selectionTint.removeFromSuperlayer() }
             needsDisplay = true
             photoToolsChanged()
         }
@@ -365,7 +366,10 @@ final class Canvas: NSView {
             guard !frame.isEmpty, frame.width.isFinite, frame.height.isFinite else { return nil }
             // Bound transient memory even at maximum zoom. The final image
             // always comes from full-resolution page tiles.
-            let resolution = min(pixels, 2560 / max(frame.width, frame.height))
+            // Cap only the moving texture for a dense selection. Drawing
+            // several megapixels on first drag can stall a 60 Hz display.
+            let edge: CGFloat = ids.count >= 512 ? 1080 : 2560
+            let resolution = min(pixels, edge / max(frame.width, frame.height))
             let w = Int(ceil(frame.width * resolution)), h = Int(ceil(frame.height * resolution))
             guard let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -404,6 +408,32 @@ final class Canvas: NSView {
         deinit { overlay.removeFromSuperlayer() }
     }
     private var selectionPreview: SelectionPreview?
+    private let selectionTint = CALayer()
+
+    // The translucent interior of a large selection is expensive to blend
+    // into every paper pixel. Give it to the compositor and keep the border
+    // and handle in the normal drawing pass. The drag preview has its own tint.
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        guard selected.count >= 32, selectionPreview == nil, let host = layer else {
+            selectionTint.removeFromSuperlayer()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let visible = selectionFrame.intersection(bounds)
+        guard !visible.isEmpty else {
+            selectionTint.removeFromSuperlayer()
+            return
+        }
+        if selectionTint.superlayer !== host {
+            selectionTint.name = "SelectionTint"
+            selectionTint.backgroundColor = NSColor(rgb: 0x1178EE).withAlphaComponent(0.075).cgColor
+            host.addSublayer(selectionTint)
+        }
+        selectionTint.frame = convertToLayer(visible)
+    }
 
     private func positionPreview(_ preview: SelectionPreview) {
         guard let host = layer else { return }
@@ -457,7 +487,9 @@ final class Canvas: NSView {
             photo.drawHandles(in: ctx, frame: screenRect(photo.frame), cropping: cropping)
         } else if !selected.isEmpty {
             let rect = selectionFrame
-            ctx.fill(rect)
+            if selectionTint.superlayer == nil || NSGraphicsContext.current?.isDrawingToScreen == false {
+                ctx.fill(rect)
+            }
             ctx.stroke(rect)
             let handle = handle(for: rect)
             ctx.setFillColor(NSColor.white.cgColor)
@@ -1382,7 +1414,10 @@ final class Canvas: NSView {
         let area = screenRect(stroke.bounds)
         recentInk.append((preview, area.insetBy(dx: -3, dy: -3)))
         retireInk?.cancel()
-        if recentInk.reduce(0, { $0 + $1.preview.pieces }) >= 32 {
+        // Bound the number of dirty rectangles per handoff. A single long
+        // stroke has many pieces but only one rectangle, so it can wait for
+        // idle unless it reaches the separate layer budget.
+        if recentInk.count >= 8 || recentInk.reduce(0, { $0 + $1.preview.pieces }) >= 32 {
             displayRecentInk()
             return
         }
@@ -1397,10 +1432,20 @@ final class Canvas: NSView {
         retireInk = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        var damage = CGRect.null
         for (preview, area) in recentInk {
             preview.remove()
-            setNeedsDisplay(area)
+            let combined = damage.union(area)
+            // Merge nearby handwriting, but keep distant taps separate.
+            if !damage.isNull && combined.width * combined.height >
+                3 * (damage.width * damage.height + area.width * area.height) {
+                setNeedsDisplay(damage)
+                damage = area
+            } else {
+                damage = combined
+            }
         }
+        setNeedsDisplay(damage)
         recentInk.removeAll(keepingCapacity: true)
         CATransaction.commit()
     }
@@ -1489,12 +1534,12 @@ final class Canvas: NSView {
         // Once moving, retain fine direction changes in handwritten accents.
         let threshold: CGFloat = tabletContact ? (live?.points.count == 1 ? 0.7 : 0.25) : 0.45
         guard distance > threshold || (final && (live?.points.count ?? 0) > 1) else { return }
-        let previous = live?.points.dropLast().last ?? prev
         live?.append(q)
         if let inkPreview {
             inkPreview.append(q)
             return
         }
+        let previous = live?.points.dropLast(2).last ?? prev
         let pad = (live?.width ?? width) / 2
         let tail = CGRect(origin: q, size: .zero).union(CGRect(origin: prev, size: .zero))
             .union(CGRect(origin: previous, size: .zero))
