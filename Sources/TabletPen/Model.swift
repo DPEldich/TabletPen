@@ -118,8 +118,39 @@ extension CGPoint {
     }
 }
 
+// Retain CGPoint's [[x,y], ...] representation. Nested containers avoid a
+// separate Codable dispatch for every point when restoring or saving a book.
+@propertyWrapper
+struct InkPoints: Codable, Equatable {
+    var wrappedValue: [CGPoint]
+
+    init(wrappedValue: [CGPoint]) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        var points = try decoder.unkeyedContainer()
+        var result = [CGPoint]()
+        result.reserveCapacity(points.count ?? 0)
+        while !points.isAtEnd {
+            var pair = try points.nestedUnkeyedContainer()
+            let x = try pair.decode(Double.self)
+            let y = try pair.decode(Double.self)
+            result.append(CGPoint(x: x, y: y))
+        }
+        wrappedValue = result
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var points = encoder.unkeyedContainer()
+        for point in wrappedValue {
+            var pair = points.nestedUnkeyedContainer()
+            try pair.encode(Double(point.x))
+            try pair.encode(Double(point.y))
+        }
+    }
+}
+
 struct Mark: Codable, Equatable {
-    var points: [CGPoint]
+    @InkPoints var points: [CGPoint]
     var width: CGFloat
     var color: Int
     var highlight: Bool
