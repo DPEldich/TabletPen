@@ -7,15 +7,31 @@ let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UU
 let app = NSApplication.shared
 let center = NotificationCenter.default
 var leftFullScreen = false
-var closed = false
+var closeCount = 0
+var closed: Bool { closeCount > 0 }
 weak var closingWindow: NSWindow?
 let noPen = scenario == "clean-red" || scenario == "full-exit-red"
 var expected: Sheet?
 var retried = false
 var savedCounts: [UUID: Int] = [:]
 let fullScreen = scenario.hasPrefix("full")
+let denseStrokes = 3000
 var restored = Notebook(Page(title: "Last file"))
-if ["restore", "loading", "latest", "browser"].contains(scenario) {
+if scenario == "dense-close" || scenario == "opening-close" {
+    let library = try Library(directory: directory)
+    for j in 0..<denseStrokes {
+        let x = CGFloat(j % 50 * 16 + 10), y = CGFloat(j / 50 * 16 + 20)
+        var stroke = Mark(at: CGPoint(x: x, y: y), width: 2, color: 0, highlight: false)
+        for i in 1...32 {
+            stroke.append(CGPoint(x: x + CGFloat(i) * 0.4, y: y + sin(CGFloat(i) * 0.3) * 5))
+        }
+        restored.pages[0].sheet.items.append(.ink(stroke))
+    }
+    try library.save(restored)
+    let defaults = UserDefaults.standard
+    defaults.set(restored.id.uuidString, forKey: "currentBook")
+    defaults.set(restored.pages[0].id.uuidString, forKey: "currentPage")
+} else if ["restore", "loading", "latest", "browser"].contains(scenario) {
     let library = try Library(directory: directory)
     restored.insert(after: 0)
     try library.save(restored)
@@ -34,6 +50,16 @@ func fail(_ reason: String) -> Never {
 func later(_ delay: TimeInterval, _ action: @escaping () -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
 }
+func whenEditable(_ action: @escaping () -> Void) {
+    guard !editor.isClosing else { return }
+    if let window = editor.window, window.isVisible, !editor.books.isEmpty,
+       editor.current.id == restored.id, window.contentView === editor.desk,
+       editor.canvas.pageID == restored.pages[0].id, !editor.canvas.bounds.isEmpty {
+        action()
+        return
+    }
+    later(0.002) { whenEditable(action) }
+}
 func drawWithoutLift() {
     let canvas = editor.canvas
     let p = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
@@ -50,6 +76,14 @@ func drawWithoutLift() {
     }
 }
 func assertSaved() {
+    if scenario == "opening-close" {
+        let books = try! Library(directory: directory).load()
+        guard editor.books.isEmpty, books.count == 1, books[0].id == restored.id,
+              books[0].pages[0].sheet == restored.pages[0].sheet else {
+            fail("Quit during launch changed the saved note or installed a late read")
+        }
+        return
+    }
     if scenario.hasSuffix("quit") { expected = editor.canvas.sheet }
     let all = try! editor.library.load()
     for (id, count) in savedCounts {
@@ -138,6 +172,24 @@ func closeEditor() {
         guard editor.canvas.sheet.items.count == 6 else { fail("Read stale disk state while saving") }
         expected = editor.canvas.sheet
         window.performClose(nil)
+        return
+    }
+    if scenario == "dense-close" {
+        guard editor.current.id == restored.id, editor.index == 0,
+              editor.canvas.sheet.items.count == denseStrokes else {
+            fail("Dense book was not restored")
+        }
+        drawWithoutLift()
+        window.performClose(nil)
+        guard editor.isClosing, window.isVisible, !closed else {
+            fail("Expected deferred close")
+        }
+        _ = editor.windowShouldClose(window)
+        expected = editor.canvas.sheet
+        guard expected?.items.count == denseStrokes + 1,
+              case .ink(let stroke) = expected?.items.last, stroke.points.count >= 2 else {
+            fail("Missing last pen stroke")
+        }
         return
     }
     if scenario == "restore" || scenario == "loading" {
@@ -253,16 +305,17 @@ _ = center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object:
     else { later(0.2, closeEditor) }
 }
 _ = center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: nil) { note in
-    guard note.object as? NSWindow === editor.window else { return }
-    if closed || (fullScreen && !leftFullScreen) { fail("Premature or duplicate close") }
-    closingWindow = editor.window
-    closed = true
+    guard let noteWindow = note.object as? NSWindow,
+          noteWindow === editor.window || noteWindow === closingWindow else { return }
+    closeCount += 1
+    if closeCount > 1 || (fullScreen && !leftFullScreen) { fail("Premature or duplicate close") }
+    closingWindow = noteWindow
     assertSaved()
 }
 _ = center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
     guard !fullScreen || leftFullScreen else { fail("Quit before exiting full screen") }
     guard scenario != "retry" || retried else { fail("Failed save did not cancel close") }
-    guard closed, editor.window == nil else { fail("Quit before dropping main window") }
+    guard closeCount == 1, editor.window == nil else { fail("Quit before dropping main window") }
     if closingWindow?.isVisible == true { fail("Window still visible at termination") }
     // AppKit's nested loop can retain a window for a system-initiated quit.
     if scenario != "quit" && scenario != "full-quit" && closingWindow != nil {
@@ -274,9 +327,20 @@ _ = center.addObserver(forName: NSApplication.willTerminateNotification, object:
 atexit { try? FileManager.default.removeItem(at: directory) }
 app.delegate = editor
 app.setActivationPolicy(.regular)
-later(0.6) {
-    if fullScreen { editor.window.toggleFullScreen(nil) }
-    else { closeEditor() }
+if scenario == "opening-close" {
+    // On this turn AppKit has created the window, but the queued opening
+    // result cannot have been installed yet, even if the disk read finished.
+    _ = center.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: app, queue: nil) { _ in
+        guard editor.window != nil, editor.books.isEmpty else { fail("Missed launch window") }
+        editor.requestClose()
+    }
+} else if scenario == "dense-close" {
+    whenEditable(closeEditor)
+} else {
+    later(0.6) {
+        if fullScreen { editor.window.toggleFullScreen(nil) }
+        else { closeEditor() }
+    }
 }
 DispatchQueue.global().asyncAfter(deadline: .now() + 18) { fail("Timed out") }
 app.run()
