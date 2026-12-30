@@ -271,6 +271,59 @@ enum PaperFormat: String, Codable, CaseIterable {
     }
 }
 
+// A decoded multi-page notebook can hold the validated point bytes until a
+// sheet is actually used. A writer and the canvas may request the same sheet.
+@propertyWrapper
+struct PageItems: Codable, Equatable {
+    final class Deferred {
+        let count: Int
+        let photos: [Photo]
+        private let lock = NSLock()
+        private var load: (() -> [Item])?
+        private var items = [Item]()
+
+        init(count: Int, photos: [Photo], load: @escaping () -> [Item]) {
+            self.count = count
+            self.photos = photos
+            self.load = load
+        }
+
+        var isPending: Bool { lock.withLock { load != nil } }
+
+        func get() -> [Item] {
+            lock.withLock {
+                if let load {
+                    items = load()
+                    self.load = nil
+                }
+                return items
+            }
+        }
+    }
+
+    private var values: [Item] = []
+    var deferred: Deferred?
+    var wrappedValue: [Item] {
+        get { deferred?.get() ?? values }
+        set { deferred = nil; values = newValue }
+        _modify {
+            if let deferred {
+                values = deferred.get()
+                self.deferred = nil
+            }
+            yield &values
+        }
+    }
+
+    init(wrappedValue: [Item]) { values = wrappedValue }
+    init(from decoder: Decoder) throws { values = try [Item](from: decoder) }
+    func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
+    static func == (a: Self, b: Self) -> Bool {
+        if let pending = a.deferred, pending === b.deferred { return true }
+        return a.wrappedValue == b.wrappedValue
+    }
+}
+
 struct Sheet: Codable, Equatable {
     // A single rectangular sheet in fixed drawing coordinates. Growing left/up
     // changes its extent only. Existing strokes and tile keys never move.
@@ -365,7 +418,11 @@ struct Sheet: Codable, Equatable {
     var paperColor: Int?
     var paperRGB: Int { paperColor ?? Self.defaultColor }
     var paper: Paper = .grid
-    var items: [Item] = []
+    @PageItems var items: [Item] = []
+    var deferredItems: PageItems.Deferred? {
+        get { _items.deferred }
+        set { _items = PageItems(wrappedValue: []); _items.deferred = newValue }
+    }
 }
 
 struct Page: Codable {

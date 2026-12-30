@@ -8,6 +8,8 @@ struct Notebook: Codable {
     var pages: [Page]
     var hasPDF: Bool
     var source: CGPDFDocument?
+    // v1 single-page files could be named independently of the page UUID.
+    fileprivate var legacyName: String?
 
     enum CodingKeys: String, CodingKey { case id, title, folder, modified, pages, hasPDF }
 
@@ -108,8 +110,8 @@ enum DocumentError: LocalizedError {
     }
 }
 
-// Browser rows carry no ink, image data or live PDF handles. The count
-// comes from the JSON array header; only the first sheet's mode is needed.
+// Browser rows carry no ink, image data or live PDF handles. Older files
+// still supply their count from the JSON array header.
 struct BookInfo {
     let id: UUID
     let title: String
@@ -128,6 +130,17 @@ struct BookInfo {
         pageCount = book.pages.count
         hasPDF = book.hasPDF
         isFreeDraw = book.isFreeDraw
+        self.url = url
+    }
+
+    init(_ index: NoteIndex, url: URL) {
+        id = index.id
+        title = index.title
+        folder = index.folder
+        modified = index.modified
+        pageCount = index.pages.count
+        hasPDF = index.hasPDF
+        isFreeDraw = index.isFreeDraw
         self.url = url
     }
 
@@ -190,6 +203,7 @@ final class CachedNotebook {
 struct Library {
     let directory: URL
     private let fm = FileManager.default
+    private let store = NoteStore()
 
     init(directory: URL) throws {
         self.directory = directory
@@ -197,17 +211,55 @@ struct Library {
     }
 
     private func location(_ book: Notebook) -> URL {
-        directory.appendingPathComponent(book.id.uuidString + (book.hasPDF ? ".tabletpen" : ".json"))
+        directory.appendingPathComponent(book.id.uuidString + ".tabletpen")
     }
 
-    func info(_ book: Notebook) -> BookInfo { BookInfo(book, url: location(book)) }
+    private func existingLocation(_ book: Notebook) -> URL {
+        let package = location(book)
+        if let name = book.legacyName, !fm.fileExists(atPath: package.path) {
+            return directory.appendingPathComponent(name)
+        }
+        return package
+    }
+
+    func info(_ book: Notebook) -> BookInfo { BookInfo(book, url: existingLocation(book)) }
+
+    // A browser row or queued request can outlive the first save of a legacy
+    // file. Resolve both spellings without replacing the caller's identity.
+    private func resolve(_ url: URL) -> URL {
+        let base = url.deletingPathExtension()
+        let package = base.appendingPathExtension("tabletpen")
+        if fm.fileExists(atPath: package.path) { return package }
+        return base.appendingPathExtension("json")
+    }
+
+    private func database(_ url: URL) -> URL? {
+        guard url.pathExtension == "tabletpen" else { return nil }
+        let db = url.appendingPathComponent("note.sqlite")
+        return fm.fileExists(atPath: db.path) ? db : nil
+    }
+
+    private func identity(_ url: URL) throws -> UUID {
+        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+            throw DocumentError.invalidBook
+        }
+        return id
+    }
+
+    private func header(_ input: URL) throws -> BookInfo {
+        let url = resolve(input)
+        if let db = database(url) {
+            return try BookInfo(store.index(at: db, id: identity(url)), url: url)
+        }
+        return try BookInfo(data: Data(contentsOf: metadata(url), options: .mappedIfSafe), url: url)
+    }
 
     func catalog(_ urls: [URL], onError: (URL) -> Void) -> [BookInfo] {
         var entries: [BookInfo] = []
         for url in urls {
             do {
                 let info = try autoreleasepool {
-                    try BookInfo(data: Data(contentsOf: metadata(url), options: .mappedIfSafe), url: url)
+                    try header(url)
                 }
                 entries.append(info)
             } catch { onError(url) }
@@ -215,8 +267,13 @@ struct Library {
         return entries.sorted { $0.modified > $1.modified }
     }
 
+    private func resolve(_ info: BookInfo) -> URL {
+        let package = directory.appendingPathComponent(info.id.uuidString + ".tabletpen")
+        return fm.fileExists(atPath: package.path) ? package : resolve(info.url)
+    }
+
     func read(_ info: BookInfo) throws -> Notebook {
-        let book = try read(info.url)
+        let book = try read(resolve(info))
         guard book.id == info.id else { throw DocumentError.invalidBook }
         return book
     }
@@ -233,7 +290,9 @@ struct Library {
                 } else { page = try Page(from: decoder) }
             }
         }
-        let data = try Data(contentsOf: metadata(info.url), options: .mappedIfSafe)
+        let url = resolve(info)
+        if let db = database(url) { return try store.cover(at: db, id: info.id) }
+        let data = try Data(contentsOf: metadata(url), options: .mappedIfSafe)
         return try JSONDecoder().decode(Cover.self, from: data).page
     }
 
@@ -259,16 +318,26 @@ struct Library {
         }
     }
 
-    func read(_ url: URL) throws -> Notebook {
-        let data = try Data(contentsOf: metadata(url), options: .mappedIfSafe)
+    func read(_ input: URL) throws -> Notebook {
+        let url = resolve(input)
         var book: Notebook
-        switch try JSONDecoder().decode(StoredNote.self, from: data) {
-        case .legacy(let page): return Notebook(page)
-        case .current(let note): book = note
+        if let db = database(url) {
+            book = try store.read(at: db, id: identity(url))
+        } else {
+            let data = try Data(contentsOf: metadata(url), options: .mappedIfSafe)
+            switch try JSONDecoder().decode(StoredNote.self, from: data) {
+            case .legacy(let page):
+                book = Notebook(page)
+                if url.deletingPathExtension().lastPathComponent != page.id.uuidString {
+                    book.legacyName = url.lastPathComponent
+                }
+            case .current(let note):
+                guard try identity(url) == note.id else { throw DocumentError.invalidBook }
+                book = note
+            }
+            guard book.hasPDF == (url.pathExtension == "tabletpen") else { throw DocumentError.invalidBook }
         }
-        guard !book.pages.isEmpty, location(book).lastPathComponent == url.lastPathComponent else {
-            throw DocumentError.invalidBook
-        }
+        guard !book.pages.isEmpty else { throw DocumentError.invalidBook }
         if book.hasPDF {
             guard let source = CGPDFDocument(url.appendingPathComponent("source.pdf") as CFURL),
                   source.isUnlocked else { throw DocumentError.missingSource }
@@ -291,8 +360,14 @@ struct Library {
     }
 
     private func files() throws -> [URL] {
-        try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-            .filter { $0.pathExtension == "json" || $0.pathExtension == "tabletpen" }
+        let urls = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        // If interrupted after publication but before moving the old JSON
+        // into its package, enumerate the committed notebook exactly once.
+        let packages = Set(urls.filter { $0.pathExtension == "tabletpen" }.map { $0.deletingPathExtension().lastPathComponent })
+        return urls.filter {
+            $0.pathExtension == "tabletpen" ||
+            ($0.pathExtension == "json" && !packages.contains($0.deletingPathExtension().lastPathComponent))
+        }
     }
 
     struct Opening {
@@ -318,13 +393,11 @@ struct Library {
         // After migration or deletion, sort by saved dates without building
         // the strokes, images and PDF documents of every other notebook.
         if urls.count > 1 {
-            struct Header: Decodable { let modified: Date }
             var dated: [(URL, Date)] = []
             for url in urls {
                 do {
                     let date = try autoreleasepool {
-                        let data = try Data(contentsOf: metadata(url), options: .mappedIfSafe)
-                        return try JSONDecoder().decode(Header.self, from: data).modified
+                        try header(url).modified
                     }
                     dated.append((url, date))
                 } catch { unreadable.append(url.lastPathComponent) }
@@ -357,18 +430,53 @@ struct Library {
     }
 
     func save(_ book: Notebook) throws {
-        guard !book.pages.isEmpty else { throw DocumentError.invalidBook }
-        try JSONEncoder().encode(book).write(to: metadata(location(book)), options: .atomic)
+        let package = location(book)
+        if let db = database(package) {
+            try store.write(book, at: db)
+            return
+        }
+        let original = existingLocation(book)
+        let old = metadata(resolve(original))
+        let migrating = fm.fileExists(atPath: old.path)
+        if migrating {
+            guard try read(original).id == book.id else { throw DocumentError.invalidBook }
+        }
+        if book.hasPDF {
+            guard migrating else { throw DocumentError.missingSource }
+            let stage = package.appendingPathComponent(".import-" + UUID().uuidString)
+            defer { try? fm.removeItem(at: stage) }
+            try stageDatabase(book, at: stage, verify: true)
+            try fm.moveItem(at: stage, to: package.appendingPathComponent("note.sqlite"))
+        } else {
+            try publish(book, source: nil, verify: migrating)
+        }
+        // Only archive the original after the verified database is visible.
+        // A failed move leaves the original intact; the database takes priority.
+        if migrating { try? fm.moveItem(at: old, to: package.appendingPathComponent("original.json")) }
     }
 
-    // Publish the folder only after both the source PDF and editable pages exist.
-    private func create(_ book: Notebook, source: URL) throws -> Notebook {
+    private func stageDatabase(_ book: Notebook, at db: URL, verify: Bool) throws {
+        try store.write(book, at: db, create: true)
+        guard verify else { return }
+        let check = try store.read(at: db, id: book.id)
+        guard check.title == book.title, check.folder == book.folder, check.hasPDF == book.hasPDF,
+              check.pages.count == book.pages.count,
+              zip(check.pages, book.pages).allSatisfy({ a, b in
+                  a.id == b.id && a.title == b.title && a.sheet == b.sheet
+              }) else { throw DocumentError.invalidBook }
+    }
+
+    private func publish(_ book: Notebook, source: URL?, verify: Bool = false) throws {
         let temp = directory.appendingPathComponent(".import-" + UUID().uuidString)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: temp) }
-        try fm.copyItem(at: source, to: temp.appendingPathComponent("source.pdf"))
-        try JSONEncoder().encode(book).write(to: temp.appendingPathComponent("note.json"))
+        if let source { try fm.copyItem(at: source, to: temp.appendingPathComponent("source.pdf")) }
+        try stageDatabase(book, at: temp.appendingPathComponent("note.sqlite"), verify: verify)
         try fm.moveItem(at: temp, to: location(book))
+    }
+
+    private func create(_ book: Notebook, source: URL) throws -> Notebook {
+        try publish(book, source: source)
         return try read(location(book))
     }
 
@@ -394,6 +502,7 @@ struct Library {
     func duplicate(_ original: Notebook, title: String) throws -> Notebook {
         var book = original
         book.id = UUID()
+        book.legacyName = nil
         book.title = title
         book.modified = Date()
         for i in book.pages.indices { book.pages[i].id = UUID() }
@@ -402,7 +511,16 @@ struct Library {
         return book
     }
 
-    func trash(_ book: Notebook) throws { try fm.trashItem(at: location(book), resultingItemURL: nil) }
+    func trash(_ book: Notebook) throws {
+        let url = resolve(existingLocation(book))
+        if database(url) != nil {
+            let legacy = url.deletingPathExtension().appendingPathExtension("json")
+            if fm.fileExists(atPath: legacy.path) {
+                try fm.moveItem(at: legacy, to: url.appendingPathComponent("original.json"))
+            }
+        }
+        try fm.trashItem(at: url, resultingItemURL: nil)
+    }
 }
 
 // Notebook, Sheet and Mark have value semantics. Only the Codable snapshot is

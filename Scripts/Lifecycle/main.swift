@@ -70,7 +70,7 @@ if scenario.others > 0 {
     }
 }
 try library.save(active)
-let file = directory.appendingPathComponent(active.id.uuidString + ".json")
+let file = library.info(active).url
 let defaults = UserDefaults.standard
 defaults.set(active.id.uuidString, forKey: "currentBook")
 defaults.set(active.pages[0].id.uuidString, forKey: "currentPage")

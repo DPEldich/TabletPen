@@ -123,11 +123,21 @@ Từ bản 1.4.4, kể cả khi bạn vừa tự thoát toàn màn hình và kh�
 
 Nếu ghi tệp thất bại, cửa sổ vẫn mở. Hãy xử lý lỗi được báo rồi đóng lại để thử lưu lần nữa. Nếu macOS không hoàn tất chuyển chế độ trong 10 giây, ứng dụng hủy yêu cầu đóng. Bạn có thể nhấn **⌃⌘F** để thoát toàn màn hình rồi thử lại.
 
-Ứng dụng tự lưu trên máy tại `~/Library/Application Support/TabletPen/Pages/`. Ghi chú thường lưu trong tệp JSON. Ghi chú nhập từ PDF lưu trong thư mục .tabletpen gồm note.json và source.pdf. Để sao lưu, thoát ứng dụng rồi sao chép toàn bộ thư mục Pages. Mỗi trang nhớ tối đa 100 bước hoàn tác trong phiên hiện tại.
+### Lưu trữ và sao lưu
+
+TabletPen tự lưu tại `~/Library/Application Support/TabletPen/Pages/`. Từ bản 1.5.0, mỗi sổ mới nằm trong một thư mục `<UUID>.tabletpen`. Tệp `note.sqlite` chứa danh sách trang, thiết lập giấy, các khối nhị phân tối đa 128 đối tượng và dữ liệu ảnh gốc. Các bản sao cùng mã ảnh trong một sổ dùng chung dữ liệu ảnh, mỗi bản có thể cắt và xoay riêng. Sổ nhập từ PDF giữ thêm `source.pdf`.
+
+Mỗi lần lưu cập nhật các phần thay đổi trong một giao dịch SQLite. Khi mở thư viện, ứng dụng đọc mục lục của từng sổ và chỉ cần trang đầu để dựng ảnh bìa. Khi mở một sổ, ứng dụng đọc và kiểm tra dữ liệu của tất cả các trang. Với sổ nhiều trang, tọa độ nét được chuyển thành mảng điểm khi cần dùng từng trang. Mỗi trang nhớ tối đa 100 bước hoàn tác trong phiên.
+
+**Trước khi nâng cấp, hãy thoát ứng dụng và sao chép toàn bộ thư mục `Pages`.** Dùng cách này cả khi sao lưu định kỳ. Mở xem một sổ cũ vẫn giữ định dạng cũ. Lần lưu đầu tiên sau khi sửa có thể lâu hơn và cần thêm dung lượng. TabletPen ghi bản mới ở vị trí tạm, đọc lại để kiểm tra rồi mới đưa vào sử dụng. Bản JSON trước khi chuyển đổi được giữ trong sổ dưới tên `original.json`. Nếu không di chuyển được tệp cũ, ứng dụng giữ tệp đó tại vị trí cũ.
+
+**Bản 1.4.6 và các bản trước không đọc được các thay đổi trong `note.sqlite`.** Để phục hồi về thời điểm trước chuyển đổi, thoát ứng dụng, sao lưu hiện trạng và di chuyển cả thư mục sổ mới ra ngoài `Pages`. Với sổ thường hoặc FREEDRAW, sao chép `original.json` thành `Pages/<UUID>.json`. Với sổ PDF, tạo lại `Pages/<UUID>.tabletpen/`, sao chép `source.pdf` vào đó và sao chép `original.json` thành `note.json`. Thay `<UUID>` bằng mã trong tên thư mục sổ. Giữ lại thư mục mới để có thể trở lại bản đã sửa bằng 1.5.0.
 
 ## Biên dịch
 
 Dự án dùng Swift Package Manager và AppKit, không cần thư viện ngoài. Với macOS và Command Line Tools có Swift 5.9 trở lên, chạy `./build.sh` để tạo bản phát hành ký cục bộ trong `dist/`. Chạy `./test.sh` để kiểm tra lưu dữ liệu, thao tác nét và xuất PDF.
+
+Chạy `./Scripts/test-storage.sh` để kiểm tra chuyển đổi, đọc lại, nhân bản, tính toàn vẹn và phục hồi sau lỗi ghi. Chạy `TRIALS=3 ./Scripts/benchmark-storage.sh` để đo dung lượng, thời gian mở lại và lưu thêm nét với 10.000 nét, mỗi nét 33 điểm, có hoặc không có 3 MiB dữ liệu ảnh giả lập. Có thể truyền thư mục mã nguồn Swift của bản cũ làm đối số đầu tiên. Phép đo dùng sổ mới trong thư mục tạm, không tính thời gian chuyển đổi lần đầu hay giải mã ảnh để hiển thị.
 
 Để thử quy trình đóng, chạy `./Scripts/test-close.sh`. Bộ kiểm tra mở cửa sổ AppKit và dùng ghi chú tạm. Chạy `./Scripts/test-close.sh opening-close dense-close` để thử đóng khi trang chưa hiện và ngay sau khi viết trên trang có 3.000 nét. Lệnh `./Scripts/test-close.sh full-exit-red` chỉ thử vào rồi thoát toàn màn hình và bấm nút đỏ khi không có tín hiệu bút. Bài thử kiểm tra cả dữ liệu trên đĩa và việc giải phóng cửa sổ trước khi thoát. Để xem nhật ký đóng ứng dụng, chạy `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tabletpen.editor" AND category == "Close"'`. Nhật ký này không ghi tên hoặc nội dung ghi chú.
 

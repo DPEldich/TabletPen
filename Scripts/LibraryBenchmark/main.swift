@@ -13,6 +13,7 @@ for j in 0..<strokes {
     items.append(.ink(mark))
 }
 var ids = [UUID]()
+var firstFile: URL!
 for i in 0..<count {
     var page = Page(title: "Note \(i)")
     if i < heavy { page.sheet.items = items }
@@ -20,6 +21,7 @@ for i in 0..<count {
     book.modified = Date(timeIntervalSince1970: 1700000000 - Double(i))
     book.folder = "Folder \(i%10)"
     try library.save(book)
+    if i == 0 { firstFile = library.info(book).url }
     ids.append(book.id)
 }
 UserDefaults.standard.set(ids[0].uuidString, forKey: "currentBook")
@@ -102,7 +104,7 @@ waitFor({ editor.window?.isVisible == true && editor.canvas.pageID == ids[0] }) 
     }
 }
 _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
-    let saved = try! library.read(root.appendingPathComponent(ids[0].uuidString + ".json"))
+    let saved = try! library.read(firstFile)
     precondition(saved.pages[0].sheet.items.count == strokes+1)
     print("Verified outgoing note on disk")
 }

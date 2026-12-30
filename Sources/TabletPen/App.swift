@@ -1330,6 +1330,7 @@ private extension Notebook {
 
     func needsPreparation(_ pageID: UUID?) -> Bool {
         let sheet = pages[initialPage(pageID)].sheet
+        if sheet.deferredItems?.isPending == true { return true }
         return sheet.items.count >= 512 || sheet.background != nil || sheet.items.contains {
             if case .image = $0 { return true }
             return false
