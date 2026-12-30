@@ -712,7 +712,7 @@ final class Canvas: NSView {
 
     private(set) var pageID = UUID()
 
-    func prepareSwitch(to id: UUID) -> PageTiles? {
+    func prepareSwitch(to id: UUID?) -> PageTiles? {
         tiles.preparation(for: id)
     }
 

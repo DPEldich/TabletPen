@@ -70,7 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private let names = ["Đỏ", "Cam", "Vàng", "Xanh lá", "Xanh ngọc", "Xanh dương", "Tím",
                          "Đen", "Xám", "Trắng", "Kem", "Nâu", "Ngọc bích", "Hồng", "Mực mặc định"]
 
-    private let windowReady = DispatchGroup()
+    // Both the read and the viewport preparation run on this serial queue.
+    // Only these two jobs access initialResult, in submission order.
+    private let startup = DispatchQueue(label: "TabletPen.launch", qos: .userInitiated)
+    private var initialResult: Result<(Library, Library.Opening), Error>?
+    private let initialPageID = UserDefaults.standard.string(forKey: "currentPage").flatMap(UUID.init(uuidString:))
     private var remainingFiles: [URL] = []
     private var loadingFiles = false
 
@@ -84,27 +88,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         thumbnailQueue.maxConcurrentOperationCount = 1
         thumbnailQueue.qualityOfService = .utility
 
-        // Either the disk read or AppKit may finish first. Publish the result
-        // on the main queue only once the window can display it or an error.
-        windowReady.enter()
-        let defaults = UserDefaults.standard
-        let bookID = defaults.string(forKey: "currentBook").flatMap(UUID.init(uuidString:))
-        let pageID = defaults.string(forKey: "currentPage").flatMap(UUID.init(uuidString:))
+        // Start the disk read before NSApplication initializes.
+        let bookID = UserDefaults.standard.string(forKey: "currentBook").flatMap(UUID.init(uuidString:))
         let format = defaultPaperFormat
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, windowReady] in
-            let result = Result { () -> (Library, Library.Opening) in
+        startup.async { [self] in
+            initialResult = Result {
                 let directory = try pagesDirectory ?? FileManager.default.url(
                     for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
                 ).appendingPathComponent("TabletPen/Pages")
                 let library = try Library(directory: directory)
-                return try (library, library.openLast(bookID: bookID, pageID: pageID, format: format))
+                return try (library, library.openLast(bookID: bookID, pageID: initialPageID, format: format))
             }
-            windowReady.notify(queue: .main) { [weak self] in
+        }
+    }
+
+    // The worker owns a separate tile level and renderer. Only the bounded
+    // cache is shared with the main canvas, as when switching notebooks.
+    private func prepareOpening() {
+        let viewport = window.contentRect(forFrameRect: window.frame).size
+        let backing = window.backingScaleFactor
+        let tiles = canvas.prepareSwitch(to: nil)
+        startup.async { [self] in
+            guard let result = initialResult else { return }
+            initialResult = nil
+            if let tiles, case .success((_, let opening)) = result, opening.book.needsPreparation(initialPageID) {
+                opening.book.prepare(initialPageID, in: tiles, viewport: viewport, backing: backing)
+            }
+            DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isClosing else { return }
                 do {
                     let (library, opening) = try result.get()
                     self.library = library
-                    self.finishOpening(opening, pageID: pageID)
+                    if let tiles { self.canvas.installPreparedTiles(tiles, for: opening.book.id) }
+                    self.finishOpening(opening, pageID: self.initialPageID)
                 } catch {
                     self.showError(error)
                     self.requestClose()
@@ -114,7 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        defer { windowReady.leave() }
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = CGSize(width: min(1500, screen.width * 0.91), height: min(940, screen.height * 0.9))
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
@@ -127,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         window.center()
         window.setFrameAutosaveName("Desk")
         window.acceptsMouseMovedEvents = true
+        prepareOpening()
         configureControls()
         canvas.pageAt = { [weak self] i in
             guard let self, self.current.pages.indices.contains(i) else { return nil }
@@ -192,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         current = opening.book
         books = [library.info(opening.book)]
         remainingFiles = opening.remaining
-        index = current.pages.firstIndex { $0.id == pageID } ?? 0
+        index = current.initialPage(pageID)
         window.contentView = desk
         installMenus()
         desk.layoutSubtreeIfNeeded()

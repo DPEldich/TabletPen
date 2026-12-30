@@ -293,8 +293,8 @@ final class PageTiles {
 
     // Reserve one generation on the UI thread. A worker owns its own level
     // state, contexts and renderer, sharing only the thread-safe cache.
-    func preparation(for id: UUID) -> PageTiles? {
-        guard parked[id] == nil else { return nil }
+    func preparation(for id: UUID?) -> PageTiles? {
+        if let id, parked[id] != nil { return nil }
         let worker = PageTiles(shared: cache, generation: generation)
         generation &+= 1
         return worker
