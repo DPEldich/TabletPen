@@ -70,10 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private let names = ["Đỏ", "Cam", "Vàng", "Xanh lá", "Xanh ngọc", "Xanh dương", "Tím",
                          "Đen", "Xám", "Trắng", "Kem", "Nâu", "Ngọc bích", "Hồng", "Mực mặc định"]
 
-    private let pagesDirectory: URL?
+    private let windowReady = DispatchGroup()
+    private var remainingFiles: [URL] = []
+    private var loadingFiles = false
 
     init(pagesDirectory: URL? = nil) {
-        self.pagesDirectory = pagesDirectory
         super.init()
         recent.countLimit = 5
         thumbnails.countLimit = 120
@@ -82,19 +83,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         reader.qualityOfService = .userInitiated
         thumbnailQueue.maxConcurrentOperationCount = 1
         thumbnailQueue.qualityOfService = .utility
-    }
 
-    private var remainingFiles: [URL] = []
-    private var loadingFiles = false
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        // Decode while AppKit creates the window and controls. Only transfer
-        // completed value snapshots to the main thread.
+        // Either the disk read or AppKit may finish first. Publish the result
+        // on the main queue only once the window can display it or an error.
+        windowReady.enter()
         let defaults = UserDefaults.standard
         let bookID = defaults.string(forKey: "currentBook").flatMap(UUID.init(uuidString:))
         let pageID = defaults.string(forKey: "currentPage").flatMap(UUID.init(uuidString:))
         let format = defaultPaperFormat
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, pagesDirectory] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, windowReady] in
             let result = Result { () -> (Library, Library.Opening) in
                 let directory = try pagesDirectory ?? FileManager.default.url(
                     for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -102,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 let library = try Library(directory: directory)
                 return try (library, library.openLast(bookID: bookID, pageID: pageID, format: format))
             }
-            DispatchQueue.main.async { [weak self] in
+            windowReady.notify(queue: .main) { [weak self] in
                 guard let self, !self.isClosing else { return }
                 do {
                     let (library, opening) = try result.get()
@@ -114,6 +111,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 }
             }
         }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        defer { windowReady.leave() }
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = CGSize(width: min(1500, screen.width * 0.91), height: min(940, screen.height * 0.9))
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
@@ -344,7 +345,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             if self.pendingTermination { NSApp.reply(toApplicationShouldTerminate: true) }
             else { NSApp.terminate(nil) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: finish)
+        // Leave click tracking and drain the current autorelease pool first.
+        // Only pay the retry delay if AppKit still holds the window.
+        DispatchQueue.main.async(execute: finish)
     }
 
     private func stopCloseMonitoring() {

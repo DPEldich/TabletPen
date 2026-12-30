@@ -5,7 +5,6 @@ import AppKit
 let scenario = CommandLine.arguments[1]
 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 let app = NSApplication.shared
-let editor = AppDelegate(pagesDirectory: directory)
 let center = NotificationCenter.default
 var leftFullScreen = false
 var closed = false
@@ -27,6 +26,7 @@ if ["restore", "loading", "latest", "browser"].contains(scenario) {
     defaults.set(restored.pages[1].id.uuidString, forKey: "currentPage")
     defaults.set(board.id.uuidString, forKey: "lastFreeDraw")
 }
+let editor = AppDelegate(pagesDirectory: directory)
 func fail(_ reason: String) -> Never {
     fputs("FAILED \(scenario): \(reason)\n", stderr)
     _exit(1)
